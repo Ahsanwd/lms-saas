@@ -106,6 +106,15 @@ async function resendVerification(req, res, next) {
 async function forgotPassword(req, res, next) {
   try {
     const { email } = req.body;
+    if (!email || typeof email !== 'string') return R.error(res, 'Email is required', 400);
+
+    // Root domain (coursel.space) has no tenant context — look the account up
+    // across organizations instead, same as the email-first login flow.
+    if (!req.tenant) {
+      await authService.forgotPasswordAnyTenant(email);
+      return R.success(res, {}, 'If your email is registered, a reset link has been sent.');
+    }
+
     const tenant = await tenantRepo.findById(req.tenant.tenantId);
     await authService.forgotPassword({
       email,

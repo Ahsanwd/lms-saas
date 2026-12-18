@@ -20,6 +20,7 @@ const welcomeTenantTemplate = require('../../services/email/templates/welcomeTen
 const AppError = require('../../utils/AppError');
 const { verifyRecaptcha } = require('../../utils/recaptcha');
 const config = require('../../config');
+const logger = require('../../utils/logger');
 
 const ROOT_DOMAIN = process.env.ROOT_DOMAIN || 'coursel.space';
 function tenantBaseUrl(subdomain) {
@@ -392,7 +393,31 @@ async function forgotPassword({ email, tenantId, tenantName, tenantSubdomain }) 
   const resetUrl = `${tenantBaseUrl(tenantSubdomain)}/reset-password?token=${rawToken}`;
   const { branding } = await tenantRepo.getBranding(tenantId);
   const template = resetPasswordTemplate({ name: user.firstName, resetUrl, tenantName, branding });
-  await queueEmail({ to: user.email, ...template }).catch(() => {});
+  await queueEmail({ to: user.email, ...template })
+    .catch((err) => logger.error('Failed to queue password reset email', { error: err.message }));
+}
+
+// Forgot password from the root domain, where no tenant is resolved. Sends one
+// reset link per organization the email belongs to (each email names its org).
+async function forgotPasswordAnyTenant(email) {
+  const normalizedEmail = email.trim().toLowerCase();
+  const users = await userRepo.findAllByEmail(normalizedEmail);
+
+  for (const u of users) {
+    if (!u.tenantId) {
+      await forgotPassword({ email: normalizedEmail, tenantId: null, tenantName: 'Coursel', tenantSubdomain: null });
+      continue;
+    }
+    const tenant = await tenantRepo.findById(u.tenantId);
+    // Mirrors resolveTenant, which blocks suspended/deleted tenants
+    if (!tenant || tenant.status === 'suspended' || tenant.status === 'deleted') continue;
+    await forgotPassword({
+      email: normalizedEmail,
+      tenantId: tenant._id,
+      tenantName: tenant.name,
+      tenantSubdomain: tenant.subdomain,
+    });
+  }
 }
 
 // ─── Reset Password ───────────────────────────────────────────────────────────
@@ -725,6 +750,7 @@ module.exports = {
   verifyEmail,
   resendVerification,
   forgotPassword,
+  forgotPasswordAnyTenant,
   resetPassword,
   refreshTokens,
   logout,
